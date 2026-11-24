@@ -1,0 +1,247 @@
+---
+title: "main"
+output: html_document
+date: "`r Sys.Date()`"
+---
+
+```{r setup, include=FALSE}
+
+rm(list = ls())
+library(dplyr)
+library(sandwich)
+library(lmtest)
+library(lubridate)
+```
+
+## Data
+
+```{r Data loading}
+interest_df <- read.csv("data/monthly_mtg_web_interest.csv") %>%
+  mutate(date = as.Date(Time)) %>%
+  rename(interest = Magic..The.Gathering) %>%
+  arrange(date) %>% 
+  mutate(t = row_number())
+
+summary(interest_df)
+
+```
+
+```{r Release data}
+releases_df <- read.csv("data/mtg_releases.csv") %>%
+  mutate(date = as.Date(release_date)) %>%
+  mutate(month = floor_date(as.Date(date), "month")) %>%
+  left_join(
+    interest_df %>%
+      mutate(month = floor_date(as.Date(date), "month")) %>% 
+      select(month, t),
+    by = "month"
+  )
+
+summary(releases_df)
+```
+
+```{r combined dataframe}
+
+df <- interest_df %>%
+  left_join(releases_df %>%
+              select(set, type, t), by = "t") %>%
+  mutate(log_t = log(t))
+
+summary(df)
+```
+
+```{r adding dummies and interaction terms}
+
+unique_sets <- df %>% 
+  filter(!is.na(set)) %>% 
+  group_by(t) %>% 
+  slice(1) %>% 
+  ungroup() %>%
+  distinct(set) %>% 
+  pull(set)
+
+# Replace everything that isn't a letter or number with an underscore
+clean_names <- gsub("[^a-zA-Z0-9]", "_", unique_sets)
+# Clean up repeated underscores
+clean_names <- gsub("_+", "_", clean_names) 
+
+df <- bind_cols(
+  df,
+  lapply(seq_along(unique_sets), function(i) {
+    
+    s <- unique_sets[i]
+    name <- clean_names[i]
+    
+    # Create the step dummy (1 on release month, 1 forever after)
+    step_dummy <- cummax(as.integer(df$set %in% s))
+    
+    # Create the log interaction term (step dummy * time)
+    log_interaction_term <- step_dummy * df$log_t
+    interaction_term <- step_dummy * df$t
+    
+    data.frame(step_dummy, interaction_term, log_interaction_term) %>%
+      setNames(c(paste0("set_", name), paste0("int_", name), paste0("log_int_", name)))
+  }) %>% 
+    bind_cols()
+    
+)
+
+head(df)
+
+
+```
+
+
+## Models
+
+
+```{r power law baseline}
+# H_0: log(y) ~ alpha + beta*log(t)
+
+model <- lm(log(interest) ~ log(t), data = df)
+
+summary(model)
+
+coeftest(model, vcov. = NeweyWest(
+      model,
+      lag = 12,
+      prewhite = FALSE,
+      adjust = TRUE
+    ))
+
+```
+
+```{r power law \alpha breaks}
+
+model <- lm(log(interest) ~ log_t + ., data = df %>% select(interest, log_t, starts_with("set_")))
+
+summary(model)
+
+coeftest(model, vcov. = NeweyWest(
+      model,
+      lag = 12,
+      prewhite = FALSE,
+      adjust = TRUE
+    ))
+
+car::vif(model)
+
+```
+
+```{r power law \beta breaks}
+
+model <- lm(log(interest) ~ log_t + ., data = df %>% select(interest, log_t, starts_with("log_int_")))
+
+summary(model)
+
+coeftest(model, vcov. = NeweyWest(
+      model,
+      lag = 12,
+      prewhite = FALSE,
+      adjust = TRUE
+    ))
+
+# car::vif(model)
+
+```
+
+
+### exponential models
+
+```{r expon law baseline}
+# H_0: log(y) ~ alpha + beta*t
+
+model <- lm(log(interest) ~ t, data = df)
+
+summary(model)
+
+coeftest(model, vcov. = NeweyWest(
+      model,
+      lag = 12,
+      prewhite = FALSE,
+      adjust = TRUE
+    ))
+
+```
+
+```{r expon law alpha breaks}
+
+model <- lm(log(interest) ~ t + ., data = df %>% select(interest, t, starts_with("set_")))
+
+summary(model)
+
+coeftest(model, vcov. = NeweyWest(
+      model,
+      lag = 12,
+      prewhite = FALSE,
+      adjust = TRUE
+    ))
+
+car::vif(model)
+
+```
+
+```{r expon law beta breaks}
+
+model <- lm(log(interest) ~ t + ., data = df %>% select(interest, t, starts_with("int_")))
+
+summary(model)
+
+coeftest(model, vcov. = NeweyWest(
+      model,
+      lag = 12,
+      prewhite = FALSE,
+      adjust = TRUE
+    ))
+
+car::vif(model)
+
+```
+
+```{r expon law alpha and beta breaks}
+
+model <- lm(log(interest) ~ t + ., data = df %>% select(interest, t, starts_with("set_"), starts_with("int_")))
+
+summary(model)
+
+coeftest(model, vcov. = NeweyWest(
+      model,
+      lag = 12,
+      prewhite = FALSE,
+      adjust = TRUE
+    ))
+
+```
+### Basian models?
+
+```{r install basyan reqs}
+
+# 1. Remove the incompatible packages
+remove.packages(c("rstan", "StanHeaders"))
+
+# 2. Reinstall from the official Stan repository for compatibility
+install.packages("rstan", repos = c("https://stan-dev.r-universe.dev", getOption("repos")))
+
+```
+
+```{r brm}
+library(brms)
+library(dplyr)
+
+options(brms.backend = "rstan")
+options(rstan.use_tbb = FALSE)
+
+df_bayes <- df %>% 
+  select(interest, t, starts_with("set_"), starts_with("int_"))
+
+model_bayes <- brm(
+  formula = log(interest) ~ .,
+  data = df_bayes,
+  family = gaussian(),
+  prior = prior(horseshoe(df = 3), class = "b"), 
+  chains = 4, cores = 16,
+  iter = 2000
+)
+
+summary(model_bayes)
+```
