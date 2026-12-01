@@ -11,6 +11,8 @@ library(dplyr)
 library(sandwich)
 library(lmtest)
 library(lubridate)
+library(hdm)
+library(strucchange)
 ```
 
 ## Data
@@ -45,7 +47,8 @@ summary(releases_df)
 df <- interest_df %>%
   left_join(releases_df %>%
               select(set, type, t), by = "t") %>%
-  mutate(log_t = log(t))
+  mutate(log_t = log(t)) %>%
+  mutate(log_interest = log(interest))
 
 summary(df)
 ```
@@ -54,49 +57,136 @@ summary(df)
 
 unique_sets <- df %>% 
   filter(!is.na(set)) %>% 
-  group_by(t) %>% 
-  slice(1) %>% 
-  ungroup() %>%
+  arrange(t) %>%
   distinct(set) %>% 
   pull(set)
 
 # Replace everything that isn't a letter or number with an underscore
 clean_names <- gsub("[^a-zA-Z0-9]", "_", unique_sets)
-# Clean up repeated underscores
-clean_names <- gsub("_+", "_", clean_names) 
 
+# Clean up repeated underscores
+clean_names <- gsub("_+", "_", clean_names)
+
+# Ensure column names are unique
+clean_names <- make.unique(clean_names, sep = "_")
+
+# Construct individual release variables
+release_terms <- lapply(seq_along(unique_sets), function(i) {
+  
+  s <- unique_sets[i]
+  name <- clean_names[i]
+  
+  release_time <- min(df$t[df$set == s], na.rm = TRUE)
+  release_log_time <- log(release_time)
+  
+  # Level break
+  step_dummy <- as.integer(df$t >= release_time)
+  
+  # Linear slope break
+  interaction_term <- pmax(df$t - release_time, 0)
+  
+  # Logarithmic slope break
+  log_interaction_term <- pmax(
+    df$log_t - release_log_time, 0
+  )
+  
+  data.frame(
+    step_dummy,
+    interaction_term,
+    log_interaction_term
+  ) %>%
+    setNames(c(
+      paste0("set_", name),
+      paste0("int_", name),
+      paste0("log_int_", name)
+    ))
+})
+
+# Remove previously generated columns (allows rerunning the cell)
+generated_cols <- c(
+  paste0("set_", clean_names),
+  paste0("int_", clean_names),
+  paste0("log_int_", clean_names),
+  "release_count",
+  "cumulative_slope",
+  "cumulative_log_slope"
+)
+
+df <- df %>%
+  select(-any_of(generated_cols))
+
+# Add individual and aggregate release variables
 df <- bind_cols(
   df,
-  lapply(seq_along(unique_sets), function(i) {
-    
-    s <- unique_sets[i]
-    name <- clean_names[i]
-    
-    # Create the step dummy (1 on release month, 1 forever after)
-    step_dummy <- cummax(as.integer(df$set %in% s))
-    
-    # Create the log interaction term (step dummy * time)
-    log_interaction_term <- step_dummy * df$log_t
-    interaction_term <- step_dummy * df$t
-    
-    data.frame(step_dummy, interaction_term, log_interaction_term) %>%
-      setNames(c(paste0("set_", name), paste0("int_", name), paste0("log_int_", name)))
-  }) %>% 
-    bind_cols()
-    
+  bind_cols(release_terms)
 )
+
+# Sum the individual release variables
+level_cols <- paste0("set_", clean_names)
+slope_cols <- paste0("int_", clean_names)
+log_slope_cols <- paste0("log_int_", clean_names)
+
+df <- df %>%
+  mutate(
+    # Total number of releases that have occurred
+    release_count = rowSums(
+      across(all_of(level_cols))
+    ),
+    
+    # Aggregate linear slope effect
+    cumulative_slope = rowSums(
+      across(all_of(slope_cols))
+    ),
+    
+    # Aggregate logarithmic slope effect
+    cumulative_log_slope = rowSums(
+      across(all_of(log_slope_cols))
+    )
+  )
 
 head(df)
 
+```
+## breakpoints
 
+```{r exponential breakpoints}
+
+bp_exp <- breakpoints(
+  log_interest ~ t,
+  data = df,
+  breaks = 110,
+  h = 0.10
+)
+
+summary(bp_exp)
+
+confint(bp_exp)
+
+plot(bp_exp)
+
+```
+```{r power breakpoints}
+
+bp_pow <- breakpoints(
+  log_interest ~ log_t,
+  data = df,
+  breaks = 110,
+  h = 0.10
+)
+
+summary(bp_pow)
+
+confint(bp_pow)
+
+plot(bp_pow)
 ```
 
 
 ## Models
+### H_0: log(y) ~ alpha + beta*log(t)
 
 
 ```{r power law baseline}
-# H_0: log(y) ~ alpha + beta*log(t)
 
 model <- lm(log(interest) ~ log(t), data = df)
 
@@ -123,9 +213,6 @@ coeftest(model, vcov. = NeweyWest(
       prewhite = FALSE,
       adjust = TRUE
     ))
-
-car::vif(model)
-
 ```
 
 ```{r power law \beta breaks}
@@ -141,15 +228,31 @@ coeftest(model, vcov. = NeweyWest(
       adjust = TRUE
     ))
 
-# car::vif(model)
+```
+
+```{r grouped model}
+
+model <- lm(log_interest ~ log_t + release_count+cumulative_log_slope, data = df)
+
+summary(model)
+
+coeftest(model, vcov. = NeweyWest(
+      model,
+      lag = 12,
+      prewhite = FALSE,
+      adjust = TRUE
+    ))
+
+car::vif(model)
 
 ```
 
 
 ### exponential models
+#### H_0: log(y) ~ alpha + beta*t
 
 ```{r expon law baseline}
-# H_0: log(y) ~ alpha + beta*t
+
 
 model <- lm(log(interest) ~ t, data = df)
 
@@ -176,9 +279,6 @@ coeftest(model, vcov. = NeweyWest(
       prewhite = FALSE,
       adjust = TRUE
     ))
-
-car::vif(model)
-
 ```
 
 ```{r expon law beta breaks}
@@ -193,8 +293,6 @@ coeftest(model, vcov. = NeweyWest(
       prewhite = FALSE,
       adjust = TRUE
     ))
-
-car::vif(model)
 
 ```
 
@@ -212,36 +310,310 @@ coeftest(model, vcov. = NeweyWest(
     ))
 
 ```
-### Basian models?
 
-```{r install basyan reqs}
+```{r grouped model}
 
-# 1. Remove the incompatible packages
-remove.packages(c("rstan", "StanHeaders"))
+model <- lm(log_interest ~ t + release_count+cumulative_slope, data = df)
 
-# 2. Reinstall from the official Stan repository for compatibility
-install.packages("rstan", repos = c("https://stan-dev.r-universe.dev", getOption("repos")))
+summary(model)
+
+coeftest(model, vcov. = NeweyWest(
+      model,
+      lag = 12,
+      prewhite = FALSE,
+      adjust = TRUE
+    ))
+
+car::vif(model)
 
 ```
 
-```{r brm}
-library(brms)
-library(dplyr)
+### Double post lasso models?
 
-options(brms.backend = "rstan")
-options(rstan.use_tbb = FALSE)
+```{r post double lasso helper}
 
-df_bayes <- df %>% 
-  select(interest, t, starts_with("set_"), starts_with("int_"))
 
-model_bayes <- brm(
-  formula = log(interest) ~ .,
-  data = df_bayes,
-  family = gaussian(),
-  prior = prior(horseshoe(df = 3), class = "b"), 
-  chains = 4, cores = 16,
-  iter = 2000
+pds_release <- function(df, y, trend, level_col, slope_col,
+                        control_cols) {
+
+  # Select required columns
+  vars <- unique(c(y, trend, level_col, slope_col, control_cols))
+
+  missing_vars <- setdiff(vars, names(df))
+  if (length(missing_vars) > 0) {
+    stop("Missing columns: ", paste(missing_vars, collapse = ", "))
+  }
+
+  dat <- df[, vars, drop = FALSE]
+
+  # Require numeric variables
+  non_numeric <- names(dat)[
+    !vapply(dat, is.numeric, logical(1))
+  ]
+
+  if (length(non_numeric) > 0) {
+    stop("Non-numeric columns: ", paste(non_numeric, collapse = ", "))
+  }
+
+  # Remove incomplete and non-finite observations
+  dat <- dat[complete.cases(dat), , drop = FALSE]
+
+  finite_rows <- Reduce("&", lapply(dat, is.finite))
+  dat <- dat[finite_rows, , drop = FALSE]
+
+  # Construct regressor matrix
+  x_cols <- unique(c(
+    level_col,
+    slope_col,
+    control_cols,
+    trend
+  ))
+
+  # Identify constant variables
+  constant <- vapply(
+    dat[, x_cols, drop = FALSE],
+    function(x) length(unique(x)) <= 1,
+    logical(1)
+  )
+
+  targets <- c(level_col, slope_col)
+
+  # Treatment and trend variables must have variation
+  essential <- c(targets, trend)
+
+  if (any(constant[essential])) {
+    stop("A treatment or trend variable has no variation.")
+  }
+
+  # Remove constant nuisance controls
+  x_cols <- x_cols[!constant[x_cols]]
+
+  # Create design matrix
+  X <- as.matrix(dat[, x_cols, drop = FALSE])
+  storage.mode(X) <- "double"
+
+  # Treatment variable indices
+  treatment_index <- targets
+
+  # Force baseline trend into the model
+  included <- colnames(X) == trend
+
+  # Post-double-selection LASSO
+  fit <- hdm::rlassoEffects(
+    x = X,
+    y = dat[[y]],
+    index = treatment_index,
+    method = "double selection",
+    I3 = included,
+    post = TRUE
+  )
+
+  # Check for internal LASSO failures
+  failed_fits <- vapply(
+    fit$lasso.regs,
+    inherits,
+    logical(1),
+    what = "try-error"
+  )
+
+  if (any(failed_fits)) {
+
+    errors <- vapply(
+      fit$lasso.regs[failed_fits],
+      function(e) paste(as.character(e), collapse = " "),
+      character(1)
+    )
+
+    stop(
+      "Internal hdm failure: ",
+      paste(errors, collapse = " | ")
+    )
+  }
+
+  # Extract treatment estimates
+  if (!all(targets %in% names(fit$coefficients))) {
+    stop("Treatment coefficients are missing from hdm output.")
+  }
+
+  estimates <- fit$coefficients[targets]
+  ses <- fit$se[targets]
+  pvalues <- fit$pval[targets]
+
+  if (any(!is.finite(estimates)) ||
+      any(!is.finite(ses)) ||
+      any(!is.finite(pvalues))) {
+    stop("hdm returned non-finite estimates or inference statistics.")
+  }
+
+  data.frame(
+    variable = targets,
+    estimate = unname(estimates),
+    se = unname(ses),
+    p_value = unname(pvalues),
+    n = nrow(dat)
+  )
+}
+
+
+run_pds_all <- function(df, y, specification = "exponential") {
+
+  # Identify release variables
+  level_cols <- grep("^set_", names(df), value = TRUE)
+
+  if (length(level_cols) == 0) {
+    stop("No release dummy columns found.")
+  }
+
+  release_names <- sub("^set_", "", level_cols)
+
+  # Choose growth specification
+  if (specification == "exponential") {
+    trend <- "t"
+    slope_prefix <- "int_"
+  } else if (specification == "power") {
+    trend <- "log_t"
+    slope_prefix <- "log_int_"
+  } else {
+    stop("Specification must be 'exponential' or 'power'.")
+  }
+
+  if (!trend %in% names(df)) {
+    stop("Missing trend variable: ", trend)
+  }
+
+  slope_cols <- paste0(slope_prefix, release_names)
+
+  if (!all(slope_cols %in% names(df))) {
+    stop(
+      "Missing slope columns: ",
+      paste(setdiff(slope_cols, names(df)), collapse = ", ")
+    )
+  }
+
+  # Initialize progress bar
+  pb <- progress::progress_bar$new(
+    total = length(level_cols),
+    format = paste0(
+      "  PDS [:bar] :current/:total (:percent) ",
+      "| :spec | :release | ETA: :eta"
+    ),
+    width = 80,
+    clear = FALSE,
+    show_after = 0
+  )
+
+  # Run PDS for every release
+  failed <- character()
+
+  results <- lapply(seq_along(level_cols), function(i) {
+
+    level <- level_cols[i]
+    slope <- slope_cols[i]
+
+    # All other release effects are potential controls
+    controls <- c(
+      setdiff(level_cols, level),
+      setdiff(slope_cols, slope)
+    )
+
+    result <- tryCatch({
+
+      result <- pds_release(
+        df = df,
+        y = y,
+        trend = trend,
+        level_col = level,
+        slope_col = slope,
+        control_cols = controls
+      )
+
+      result$release <- release_names[i]
+
+      result$parameter <- ifelse(
+        result$variable == level,
+        "level",
+        "slope"
+      )
+
+      result
+
+    }, error = function(e) {
+
+      failed <<- c(failed, release_names[i])
+
+      NULL
+    })
+
+    # Update progress, including failed iterations
+    pb$tick(tokens = list(
+      spec = specification,
+      release = release_names[i]
+    ))
+
+    result
+  })
+
+  results <- bind_rows(results)
+
+  if (nrow(results) == 0) {
+    stop("No releases could be estimated.")
+  }
+
+  # Multiple testing corrections
+  results <- results %>%
+    mutate(
+      p_holm_all = p.adjust(p_value, method = "holm")
+    ) %>%
+    group_by(parameter) %>%
+    mutate(
+      p_holm_by_type = p.adjust(p_value, method = "holm")
+    ) %>%
+    ungroup() %>%
+    arrange(p_holm_all)
+
+  if (length(failed) > 0) {
+    warning(
+      length(failed),
+      " releases failed: ",
+      paste(failed, collapse = ", ")
+    )
+  }
+
+  attr(results, "failed_releases") <- failed
+
+  results
+}
+
+
+```
+
+
+```{r post double lasso results exp}
+
+
+
+results_exp <- run_pds_all(
+  df,
+  y = "log_interest",
+  specification = "exponential"
 )
 
-summary(model_bayes)
 ```
+
+```{r pds results power}
+
+results_power <- run_pds_all(
+  df,
+  y = "log_interest",
+  specification = "power"
+)
+
+```
+
+```{r results}
+results_exp %>%
+  arrange(p_holm_all)
+
+```
+
+
