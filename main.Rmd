@@ -616,4 +616,121 @@ results_exp %>%
 
 ```
 
+## m_break model
 
+```{r}
+
+fit_exp <- mbreaks::doorder(
+  y_name = "log_interest",
+
+  # Release effects can change across regimes
+  z_name = c(
+    "release_count",
+    "cumulative_slope"
+  ),
+
+  # Baseline level and growth remain constant
+  x_name = c(
+    "baseline_const",
+    "t"
+  ),
+
+  data = df,
+
+  # Exclude the default regime-specific intercept
+  const = 0,
+
+  # Maximum number of breaks to consider
+  m = 9,
+
+  # Minimum segment length: 10% of observations
+  eps1 = 0.10,
+
+  # Model selection
+  ic = "KT",
+
+  # Error specification
+  robust = 1,
+  prewhit = 1,
+  hetdat = 1,
+  hetvar = 1
+)
+
+fit_exp <- mbreaks::compile_model(fit_exp)
+plot_model(fit_exp)
+
+```
+
+```{r results}
+# Estimated break dates and confidence intervals
+fit_exp$tab$date_tab
+
+# Regime-specific release coefficients
+fit_exp$tab$RS_tab
+
+# Invariant baseline coefficients
+fit_exp$tab$FS_tab
+
+```
+
+
+
+
+
+## strucchange model
+
+
+```{r strucchange}
+
+library(strucchange)
+library(dplyr)
+
+# breakpoints() works on row order, so make sure the data is sorted
+dat <- df %>% arrange(t)
+
+# Release times (same definition you used: first t at which each set appears)
+tau <- dat %>%
+  filter(!is.na(set)) %>%
+  group_by(set) %>%
+  summarise(tau = min(t), .groups = "drop") %>%
+  arrange(tau) %>%
+  pull(tau)
+
+# Unrestricted model: every coefficient is allowed to switch at each break
+f_lin <- log_interest ~ t + release_count + cumulative_slope
+
+# If you want the log-slope term, add log_t as well. Past regimes' log
+# contributions are linear in log_t, the same way the linear ones are in t.
+f_log <- log_interest ~ t + log_t + release_count + cumulative_slope + cumulative_log_slope
+
+# Minimum segment length in OBSERVATIONS. Choose it so each regime
+# contains several releases.
+h <- 40
+
+bp <- breakpoints(f_lin, data = dat, h = h, breaks = 5)
+
+summary(bp)   # RSS and BIC for 0..5 breaks
+plot(bp)
+
+# Break set chosen by BIC (default), or force a number with breaks = m
+bp_m <- breakpoints(bp)
+# bp_m <- breakpoints(bp, breaks = 2)
+
+idx <- bp_m$breakpoints   # index of the LAST observation of each regime (NA if none)
+
+if (!anyNA(idx)) {
+  regime_start_t <- dat$t[idx + 1]                 # first t of each new regime
+  releases_before <- sapply(regime_start_t, function(b) sum(tau < b))
+  regime_of_release <- 1 + sapply(tau, function(x) sum(x >= regime_start_t))
+
+  data.frame(
+    break_no        = seq_along(idx),
+    last_row_old    = idx,
+    regime_start_t  = regime_start_t,
+    releases_before = releases_before
+  )
+}
+
+
+
+```
