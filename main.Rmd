@@ -737,7 +737,7 @@ if (!anyNA(idx)) {
 
 ## Model selection
 
-```{r forward selection exp}
+```{r forward selection exp, warning=FALSE}
 
 df <- df %>%
   select(log_interest, t, starts_with("int_"), starts_with("set_"))
@@ -765,7 +765,7 @@ boot_test <- test(x, y)
 
 q<-boot_test$nvar
 
-boot_model <- qselection(x, y, c(1:q), criterion = "bic")
+boot_model <- qselection(x, y, c(1:q), criterion = "bic", ncores = 4)
 
 
 ```
