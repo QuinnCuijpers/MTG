@@ -1,1 +1,4 @@
 * !text !filter !merge !diff
+/data/MTGTournaments.csv filter=lfs diff=lfs merge=lfs -text
+/data/MagicTournaments.csv filter=lfs diff=lfs merge=lfs -text
+/data/prices.csv filter=lfs diff=lfs merge=lfs -text

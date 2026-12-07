@@ -230,7 +230,7 @@ coeftest(model, vcov. = NeweyWest(
 
 ```
 
-```{r grouped model}
+```{r grouped model pow}
 
 model <- lm(log_interest ~ log_t + release_count+cumulative_log_slope, data = df)
 
@@ -311,7 +311,7 @@ coeftest(model, vcov. = NeweyWest(
 
 ```
 
-```{r grouped model}
+```{r grouped model exp}
 
 model <- lm(log_interest ~ t + release_count+cumulative_slope, data = df)
 
@@ -592,84 +592,87 @@ run_pds_all <- function(df, y, specification = "exponential") {
 
 
 
-results_exp <- run_pds_all(
-  df,
-  y = "log_interest",
-  specification = "exponential"
-)
+#results_exp <- run_pds_all(
+#  df,
+#  y = "log_interest",
+#  specification = "exponential"
+#)
+#
+#head(results_exp)
 
 ```
 
 ```{r pds results power}
 
-results_power <- run_pds_all(
-  df,
-  y = "log_interest",
-  specification = "power"
-)
+#results_power <- run_pds_all(
+#  df,
+#  y = "log_interest",
+#  specification = "power"
+#)
 
 ```
 
-```{r results}
-results_exp %>%
-  arrange(p_holm_all)
-
+```{r results exp pds}
+#results_exp %>%
+#  arrange(p_holm_all) %>%
+#  head()
+#
 ```
 
 ## m_break model
 
-```{r}
+```{r break model}
 
-fit_exp <- mbreaks::doorder(
-  y_name = "log_interest",
-
-  # Release effects can change across regimes
-  z_name = c(
-    "release_count",
-    "cumulative_slope"
-  ),
-
-  # Baseline level and growth remain constant
-  x_name = c(
-    "baseline_const",
-    "t"
-  ),
-
-  data = df,
-
-  # Exclude the default regime-specific intercept
-  const = 0,
-
-  # Maximum number of breaks to consider
-  m = 9,
-
-  # Minimum segment length: 10% of observations
-  eps1 = 0.10,
-
-  # Model selection
-  ic = "KT",
-
-  # Error specification
-  robust = 1,
-  prewhit = 1,
-  hetdat = 1,
-  hetvar = 1
-)
-
-fit_exp <- mbreaks::compile_model(fit_exp)
-plot_model(fit_exp)
+#fit_exp <- mbreaks::doorder(
+#  y_name = "log_interest",
+#
+#  # Release effects can change across regimes
+#  z_name = c(
+#    "release_count",
+#    "cumulative_slope"
+#  ),
+#
+#  # Baseline level and growth remain constant
+#  x_name = c(
+#    "baseline_const",
+#    "t"
+#  ),
+#
+#  data = df,
+#
+#  # Exclude the default regime-specific intercept
+#  const = 0,
+#
+#  # Maximum number of breaks to consider
+#  m = 9,
+#
+#  # Minimum segment length: 10% of observations
+#  eps1 = 0.10,
+#
+#  # Model selection
+#  ic = "KT",
+#
+#  # Error specification
+#  robust = 1,
+#  prewhit = 1,
+#  hetdat = 1,
+#  hetvar = 1
+#)
+#
+#fit_exp <- mbreaks::compile_model(fit_exp)
+#plot_model(fit_exp)
 
 ```
 
 ```{r results}
-# Estimated break dates and confidence intervals
-fit_exp$tab$date_tab
-
-# Regime-specific release coefficients
-fit_exp$tab$RS_tab
-
-# Invariant baseline coefficients
-fit_exp$tab$FS_tab
+## Estimated break dates and confidence intervals
+#fit_exp$tab$date_tab
+#
+## Regime-specific release coefficients
+#fit_exp$tab$RS_tab
+#
+## Invariant baseline coefficients
+#fit_exp$tab$FS_tab
 
 ```
 
@@ -685,10 +688,9 @@ fit_exp$tab$FS_tab
 library(strucchange)
 library(dplyr)
 
-# breakpoints() works on row order, so make sure the data is sorted
 dat <- df %>% arrange(t)
 
-# Release times (same definition you used: first t at which each set appears)
+# let tau be the release time for sets
 tau <- dat %>%
   filter(!is.na(set)) %>%
   group_by(set) %>%
@@ -696,30 +698,23 @@ tau <- dat %>%
   arrange(tau) %>%
   pull(tau)
 
-# Unrestricted model: every coefficient is allowed to switch at each break
 f_lin <- log_interest ~ t + release_count + cumulative_slope
 
-# If you want the log-slope term, add log_t as well. Past regimes' log
-# contributions are linear in log_t, the same way the linear ones are in t.
-f_log <- log_interest ~ t + log_t + release_count + cumulative_slope + cumulative_log_slope
+# split at least per year
+h <- 12
 
-# Minimum segment length in OBSERVATIONS. Choose it so each regime
-# contains several releases.
-h <- 40
+bp <- breakpoints(f_lin, data = dat, h = h, breaks = 20)
 
-bp <- breakpoints(f_lin, data = dat, h = h, breaks = 5)
-
-summary(bp)   # RSS and BIC for 0..5 breaks
+summary(bp)
 plot(bp)
 
-# Break set chosen by BIC (default), or force a number with breaks = m
+# Break set chosen by BIC
 bp_m <- breakpoints(bp)
-# bp_m <- breakpoints(bp, breaks = 2)
 
-idx <- bp_m$breakpoints   # index of the LAST observation of each regime (NA if none)
+idx <- bp_m$breakpoints   # index of the last observation of each regime
 
 if (!anyNA(idx)) {
-  regime_start_t <- dat$t[idx + 1]                 # first t of each new regime
+  regime_start_t <- dat$t[idx + 1]                
   releases_before <- sapply(regime_start_t, function(b) sum(tau < b))
   regime_of_release <- 1 + sapply(tau, function(x) sum(x >= regime_start_t))
 
@@ -733,4 +728,48 @@ if (!anyNA(idx)) {
 
 
 
+```
+
+
+
+
+## Model selection
+
+```{r forward selection exp}
+
+df <- df %>%
+  select(log_interest, t, starts_with("int_"), starts_with("set_"))
+
+forward_model <- olsrr::ols_step_forward_adj_r2(
+  lm(log_interest ~ ., data=df), 
+  include = "t", 
+)
+
+forward_model
+
+
+```
+
+
+```{r bootstrapped exp}
+
+library(FWDselect)
+
+x <- df %>% select(-log_interest)
+y <- df$log_interest
+
+# uses cross validation under the hood, so it breaks time series
+boot_test <- test(x, y)
+
+q<-boot_test$nvar
+
+boot_model <- qselection(x, y, c(1:q), criterion = "bic")
+
+
+```
+```{r bootstrap model}
+feature_names <- strsplit(boot_model$selection[which.min(boot_model$bic)], split = ", ")[[1]]
+
+features <- x %>% select(all_of(feature_names))
+model <- lm(df$log_interest ~ ., data= features)
 ```
