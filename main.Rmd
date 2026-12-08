@@ -737,6 +737,89 @@ if (!anyNA(idx)) {
 
 ## Model selection
 
+```{r naive forward p_values}
+
+extract_p_values <- function(model) {
+  coefs <- summary(model)$coefficients
+
+p_values <- setNames(
+  rep(NA_real_, length(coef(model))),
+  names(coef(model))
+)
+
+p_values[rownames(coefs)] <- coefs[, "Pr(>|t|)"]
+
+p_values <- data.frame(
+  variable = names(p_values),
+  p_value = as.numeric(p_values)
+)
+p_values <- p_values %>% 
+  arrange(p_value)
+
+return(p_values)
+}
+
+df <- df %>%
+  select(log_interest, t, starts_with("int_"), starts_with("set_"))
+
+full_model <- lm(log_interest ~ ., data = df)
+p_values <- extract_p_values(full_model)
+head(p_values)
+
+```
+
+```{r forward naive}
+
+model <- lm(log_interest ~ t, data=df)
+metric <- summary(model)$adj.r.squared
+formula <- as.formula(model)
+
+for (feature in p_values$variable) {
+  if (feature == "(Intercept)") {
+    next
+  }
+  new_formula <- update(
+    formula,
+    as.formula(paste(". ~ . +", feature))
+  )
+  new_model = lm(new_formula, data=df)
+  if (summary(new_model)$adj.r.squared > metric) {
+    metric = summary(new_model)$adj.r.squared
+    model = new_model
+    formula = new_formula
+  }
+}
+
+summary(model)
+
+```
+
+```{r backward naive VIF}
+
+improved <- TRUE
+aliased <- names(coef(full_model))[is.na(coef(full_model))]
+reduced_model <- update(model, paste(". ~ . -", paste(aliased, collapse = " - ")))
+v <- car::vif(reduced_model)
+metric <- summary(reduced_model)$adj.r.squared
+
+while (improved) {
+  feature <- names(which.max(v))
+  new_model_form <- update(model, paste(". ~ . -", feature))
+  new_model <- lm(new_model_form)
+  if (summary(lm(new_model))$adj.r.squared > metric) {
+    metric <- summary(lm(new_model))$adj.r.squared
+    model <- new_model
+    v <- car::vif(model)
+    improved = TRUE
+  } 
+  improved = FALSE
+}
+
+summary(model)
+
+```
+
+
 ```{r forward selection exp, warning=FALSE}
 
 df <- df %>%
@@ -769,6 +852,7 @@ boot_model <- qselection(x, y, c(1:q), criterion = "bic", ncores = 4)
 
 
 ```
+
 ```{r bootstrap model}
 feature_names <- strsplit(boot_model$selection[which.min(boot_model$bic)], split = ", ")[[1]]
 
