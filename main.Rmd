@@ -790,7 +790,8 @@ for (feature in p_values$variable) {
   }
 }
 
-summary(model)
+naive_forward_model <- model
+summary(naive_forward_model)
 
 ```
 
@@ -815,7 +816,8 @@ while (improved) {
   improved = FALSE
 }
 
-summary(model)
+naive_backward_model <- model
+summary(naive_backward_model)
 
 ```
 
@@ -836,7 +838,7 @@ forward_model
 ```
 
 
-```{r bootstrapped exp}
+```{r q select exp}
 
 library(FWDselect)
 
@@ -853,9 +855,32 @@ boot_model <- qselection(x, y, c(1:q), criterion = "bic", ncores = 4)
 
 ```
 
-```{r bootstrap model}
+```{r q select model}
 feature_names <- strsplit(boot_model$selection[which.min(boot_model$bic)], split = ", ")[[1]]
 
 features <- x %>% select(all_of(feature_names))
 model <- lm(df$log_interest ~ ., data= features)
+```
+
+```{r wild bootstrap}
+library(boot)
+df <- df %>%
+  select(log_interest, t, starts_with("int_"), starts_with("set_"))
+
+get_best_model_with_rand <- function(df, idx) {
+adj_df <- df %>%
+  mutate(rand = rnorm(nrow(df)))
+forward_models<-leaps::regsubsets(log_interest ~ ., data=adj_df, really.big = TRUE, method = "forward", nvmax=180) # drops all multi colinear variables from the base so the remaining variables are kept
+
+best_model_idx = which.min(summary(forward_models)$bic)
+best_model_inclusion = summary(forward_models)$which[best_model_idx, ]
+return(best_model_inclusion)
+}
+
+set.seed(42)
+res<-boot(df, get_best_model_with_rand, R=10)
+colnames(res$t) <- names(res$t0)
+sel_freq <- colSums(res$t)/10
+sel_freq[sel_freq>0]
+
 ```
