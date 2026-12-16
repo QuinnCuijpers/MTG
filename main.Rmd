@@ -146,7 +146,9 @@ df <- df %>%
     )
   )
 
+orig_data <- df
 head(df)
+
 
 ```
 ## breakpoints
@@ -687,49 +689,49 @@ run_pds_all <- function(df, y, specification = "exponential") {
 
 ```{r strucchange}
 
-library(strucchange)
-library(dplyr)
-
-dat <- df %>% arrange(t)
-
-# let tau be the release time for sets
-tau <- dat %>%
-  filter(!is.na(set)) %>%
-  group_by(set) %>%
-  summarise(tau = min(t), .groups = "drop") %>%
-  arrange(tau) %>%
-  pull(tau)
-
-f_lin <- log_interest ~ t + release_count + cumulative_slope
-
-# split at least per year
-h <- 12
-
-bp <- breakpoints(f_lin, data = dat, h = h, breaks = 20)
-
-summary(bp)
-plot(bp)
-
-# Break set chosen by BIC
-bp_m <- breakpoints(bp)
-
-idx <- bp_m$breakpoints   # index of the last observation of each regime
-
-if (!anyNA(idx)) {
-  regime_start_t <- dat$t[idx + 1]                
-  releases_before <- sapply(regime_start_t, function(b) sum(tau < b))
-  regime_of_release <- 1 + sapply(tau, function(x) sum(x >= regime_start_t))
-
-  data.frame(
-    break_no        = seq_along(idx),
-    last_row_old    = idx,
-    regime_start_t  = regime_start_t,
-    releases_before = releases_before
-  )
-}
-
-
-
+#library(strucchange)
+#library(dplyr)
+#
+#dat <- df %>% arrange(t)
+#
+## let tau be the release time for sets
+#tau <- dat %>%
+#  filter(!is.na(set)) %>%
+#  group_by(set) %>%
+#  summarise(tau = min(t), .groups = "drop") %>%
+#  arrange(tau) %>%
+#  pull(tau)
+#
+#f_lin <- log_interest ~ t + release_count + cumulative_slope
+#
+## split at least per year
+#h <- 12
+#
+#bp <- breakpoints(f_lin, data = dat, h = h, breaks = 20)
+#
+#summary(bp)
+#plot(bp)
+#
+## Break set chosen by BIC
+#bp_m <- breakpoints(bp)
+#
+#idx <- bp_m$breakpoints   # index of the last observation of each regime
+#
+#if (!anyNA(idx)) {
+#  regime_start_t <- dat$t[idx + 1]                
+#  releases_before <- sapply(regime_start_t, function(b) sum(tau < b))
+#  regime_of_release <- 1 + sapply(tau, function(x) sum(x >= regime_start_t))
+#
+#  data.frame(
+#    break_no        = seq_along(idx),
+#    last_row_old    = idx,
+#    regime_start_t  = regime_start_t,
+#    releases_before = releases_before
+#  )
+#}
+#
+#
+#
 ```
 
 
@@ -824,15 +826,15 @@ summary(naive_backward_model)
 
 ```{r forward selection exp, warning=FALSE}
 
-df <- df %>%
-  select(log_interest, t, starts_with("int_"), starts_with("set_"))
-
-forward_model <- olsrr::ols_step_forward_adj_r2(
-  lm(log_interest ~ ., data=df), 
-  include = "t", 
-)
-
-forward_model
+#df <- df %>%
+#  select(log_interest, t, starts_with("int_"), starts_with("set_"))
+#
+#forward_model <- olsrr::ols_step_forward_adj_r2(
+#  lm(log_interest ~ ., data=df), 
+#  include = "t", 
+#)
+#
+#forward_model
 
 
 ```
@@ -840,34 +842,38 @@ forward_model
 
 ```{r q select exp}
 
-library(FWDselect)
-
-x <- df %>% select(-log_interest)
-y <- df$log_interest
-
-# uses cross validation under the hood, so it breaks time series
-boot_test <- test(x, y)
-
-q<-boot_test$nvar
-
-boot_model <- qselection(x, y, c(1:q), criterion = "bic", ncores = 4)
+#library(FWDselect)
+#
+#x <- df %>% select(-log_interest)
+#y <- df$log_interest
+#
+## uses cross validation under the hood, so it breaks time series
+#boot_test <- test(x, y)
+#
+#q<-boot_test$nvar
+#
+#boot_model <- qselection(x, y, c(1:q), criterion = "bic", ncores = 4)
 
 
 ```
 
 ```{r q select model}
-feature_names <- strsplit(boot_model$selection[which.min(boot_model$bic)], split = ", ")[[1]]
-
-features <- x %>% select(all_of(feature_names))
-model <- lm(df$log_interest ~ ., data= features)
+#feature_names <- strsplit(boot_model$selection[which.min(boot_model$bic)], #split = ", ")[[1]]
+#
+#features <- x %>% select(all_of(feature_names))
+#model <- lm(df$log_interest ~ ., data= features)
 ```
 
-```{r wild bootstrap}
+```{r wild bootstrap exp}
 library(boot)
-df <- df %>%
+library(parallelly)
+library(dplyr)
+
+df <- orig_data %>%
   select(log_interest, t, starts_with("int_"), starts_with("set_"))
 
 get_best_model_with_rand <- function(df, idx) {
+  library(dplyr)
 adj_df <- df %>%
   mutate(rand = rnorm(nrow(df)))
 forward_models<-leaps::regsubsets(log_interest ~ ., data=adj_df, really.big = TRUE, method = "forward", nvmax=180) # drops all multi colinear variables from the base so the remaining variables are kept
@@ -878,9 +884,93 @@ return(best_model_inclusion)
 }
 
 set.seed(42)
-res<-boot(df, get_best_model_with_rand, R=10)
+res<-boot(df, get_best_model_with_rand, R=2500, parallel = "snow", ncpus = availableCores())
 colnames(res$t) <- names(res$t0)
-sel_freq <- colSums(res$t)/10
-sel_freq[sel_freq>0]
+sel_freq <- colSums(res$t)/2500
+p <- sel_freq["rand"]
+bound <- p + 3*sqrt((p*(1-p))/2500)
+exp_vars <- names(sel_freq[sel_freq>bound])
+exp_vars <- exp_vars[exp_vars != "(Intercept)"]
+exp_vars
+```
+
+
+
+
+```{r resultant wild model}
+
+exp_model_form<- reformulate(exp_vars, response = "log_interest", intercept = TRUE)
+exp_model_wild <- lm(exp_model_form, data=df)
+car::vif(exp_model_wild)
+summary(exp_model_wild)
+
+```
+
+
+```{r wild bootstrap power}
+
+library(boot)
+library(parallelly)
+library(dplyr)
+
+df <- orig_data %>%
+  select(log_interest, log_t, starts_with("log_int"), starts_with("set_"))
+
+get_best_model_with_rand <- function(df, idx) {
+  library(dplyr)
+adj_df <- df %>%
+  mutate(rand = rnorm(nrow(df)))
+forward_models<-leaps::regsubsets(log_interest ~ ., data=adj_df, really.big = TRUE, method = "forward", nvmax=180) # drops all multi colinear variables from the base so the remaining variables are kept
+
+best_model_idx = which.min(summary(forward_models)$bic)
+best_model_inclusion = summary(forward_models)$which[best_model_idx, ]
+return(best_model_inclusion)
+}
+
+set.seed(42)
+res<-boot(df, get_best_model_with_rand, R=2500, parallel = "snow", ncpus = availableCores())
+colnames(res$t) <- names(res$t0)
+sel_freq <- colSums(res$t)/2500
+p <- sel_freq["rand"]
+bound <- p + 3*sqrt((p*(1-p))/2500)
+pow_vars <- names(sel_freq[sel_freq>bound])
+pow_vars <- pow_vars[pow_vars != "(Intercept)"]
+pow_vars
+```
+
+
+```{r power result}
+
+pow_model_form<- reformulate(pow_vars, response = "log_interest", intercept = TRUE)
+pow_model_wild <- lm(pow_model_form, data=df)
+car::vif(pow_model_wild)
+summary(pow_model_wild)
+
+```
+
+
+
+```{r power plot}
+
+orig_data$fit_exp <- exp(predict(exp_model_wild, newdata = orig_data))  
+orig_data$fit_pow <- exp(predict(pow_model_wild, newdata = orig_data))  
+
+library(ggplot2)
+
+ggplot(orig_data, aes(x = date)) +
+  geom_line(aes(y = interest, colour = "Actual")) +
+  geom_line(aes(y = fit_exp,      colour = "Fitted_Exp")) +
+  geom_line(aes(y = fit_pow, colour = "Fitted_Pow")) +
+  scale_colour_manual(values = c(Actual = "grey40", Fitted_Exp = "firebrick", Fitted_Pow = "blue")) +
+  labs(x = NULL, y = "Search interest", colour = NULL)
+
+
+```
+
+```{r set overlap power and exp}
+
+
+overlapped_vars <- intersect(pow_vars, exp_vars)
+overlapped_vars
 
 ```
