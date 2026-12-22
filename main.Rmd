@@ -169,6 +169,8 @@ confint(bp_exp)
 plot(bp_exp)
 
 ```
+
+
 ```{r power breakpoints}
 
 bp_pow <- breakpoints(
@@ -878,13 +880,23 @@ adj_df <- df %>%
   mutate(rand = rnorm(nrow(df)))
 forward_models<-leaps::regsubsets(log_interest ~ ., data=adj_df, really.big = TRUE, method = "forward", nvmax=180) # drops all multi colinear variables from the base so the remaining variables are kept
 
+s <- summary(forward_models)
+k <- rowSums(s$which)
+n <- forward_models$nn
+rss <- s$rss
+
+aic <- n*log(rss/n)+ 2*k
+aicc <- aic + (2*k*(k+1))/(n-k-1)
+
 best_model_idx = which.min(summary(forward_models)$bic)
 best_model_inclusion = summary(forward_models)$which[best_model_idx, ]
 return(best_model_inclusion)
 }
 
-set.seed(42)
-res<-boot(df, get_best_model_with_rand, R=2500, parallel = "snow", ncpus = availableCores())
+RNGkind("L'Ecuyer-CMRG")
+set.seed(722)
+res<-tsboot(df, get_best_model_with_rand, l=12, R=2500, parallel = "snow", ncpus = availableCores())
+
 colnames(res$t) <- names(res$t0)
 sel_freq <- colSums(res$t)/2500
 p <- sel_freq["rand"]
@@ -898,6 +910,9 @@ exp_vars
 
 
 ```{r resultant wild model}
+
+df <- orig_data %>%
+  select(log_interest, t, starts_with("int_"), starts_with("set_"))
 
 exp_model_form<- reformulate(exp_vars, response = "log_interest", intercept = TRUE)
 exp_model_wild <- lm(exp_model_form, data=df)
@@ -927,8 +942,10 @@ best_model_inclusion = summary(forward_models)$which[best_model_idx, ]
 return(best_model_inclusion)
 }
 
+RNGkind("L'Ecuyer-CMRG")
 set.seed(42)
 res<-boot(df, get_best_model_with_rand, R=2500, parallel = "snow", ncpus = availableCores())
+
 colnames(res$t) <- names(res$t0)
 sel_freq <- colSums(res$t)/2500
 p <- sel_freq["rand"]
@@ -950,7 +967,7 @@ summary(pow_model_wild)
 
 
 
-```{r power plot}
+```{r plot}
 
 orig_data$fit_exp <- exp(predict(exp_model_wild, newdata = orig_data))  
 orig_data$fit_pow <- exp(predict(pow_model_wild, newdata = orig_data))  
@@ -972,5 +989,174 @@ ggplot(orig_data, aes(x = date)) +
 
 overlapped_vars <- intersect(pow_vars, exp_vars)
 overlapped_vars
+
+```
+
+
+
+```{r model tests}
+
+library(ggfortify)
+autoplot(exp_model_wild, which = 1:4)
+autoplot(pow_model_wild, which = 1:4)
+
+library(lmtest)
+library(car)
+
+
+resettest(exp_model_wild)          # Linearity (RESET test)
+bptest(exp_model_wild)             # Homoscedasticity (Breusch-Pagan)
+dwtest(exp_model_wild)             # Independence (Durbin-Watson)
+shapiro.test(residuals(exp_model_wild)) # Normality (Shapiro-Wilk)
+vif(exp_model_wild)                # Multicollinearity (VIF)
+
+resettest(pow_model_wild)          # Linearity (RESET test)
+bptest(pow_model_wild)             # Homoscedasticity (Breusch-Pagan)
+dwtest(pow_model_wild)             # Independence (Durbin-Watson)
+shapiro.test(residuals(pow_model_wild)) # Normality (Shapiro-Wilk)
+vif(pow_model_wild)                # Multicollinearity (VIF)
+
+anova(exp_model_wild, pow_model_wild)
+
+```
+
+```{r more sanity checks}
+
+library(nlme); library(lmtest); library(sandwich)
+library(forecast); library(tseries); library(car); library(performance)
+
+# 1. Autocorrelation structure
+bgtest(pow_model_wild, order = 1:6)
+Box.test(residuals(pow_model_wild), lag = 12, type = "Ljung-Box")
+acf(residuals(pow_model_wild))
+
+# 2. Stationarity
+adf.test(orig_data$log_interest)
+kpss.test(orig_data$log_interest)
+
+library(urca); library(tseries); library(forecast); library(strucchange)
+
+y <- orig_data$log_interest
+
+# ADF with drift vs with trend (tseries::adf.test only gives one spec)
+summary(ur.df(y, type = "drift", lags = 12, selectlags = "AIC"))
+summary(ur.df(y, type = "trend", lags = 12, selectlags = "AIC"))
+
+# KPSS: level-stationarity ("mu") vs trend-stationarity ("tau")
+summary(ur.kpss(y, type = "mu",  lags = "short"))
+summary(ur.kpss(y, type = "tau", lags = "short"))
+
+# One-break unit-root test (Zivot-Andrews)
+summary(ur.za(y, model = "both", lag = 12))
+
+# Where are the major breaks?
+bp <- breakpoints(log_interest ~ t, data = orig_data, h = 0.1)
+summary(bp); plot(bp)
+
+# Seasonal differencing needed?
+y_ts <- ts(orig_data$log_interest, frequency = 12)
+
+nsdiffs(y_ts)
+ndiffs(y_ts)
+findfrequency(y_ts)
+monthplot(y_ts)
+
+# install.packages("uroot")
+library(uroot)
+hegy.test(y_ts, deterministic = c(1, 0, 0), lag.method = "BIC", maxlag = 12)
+
+df$residual <- residuals(pow_model_wild)
+df$month <- factor(format(df$date, "%m"))
+
+boxplot(residual ~ month, data = df)
+
+acf(residuals(pow_model_wild), lag.max = 48)
+pacf(residuals(pow_model_wild), lag.max = 48)
+
+library(forecast)
+
+y  <- ts(orig_data$log_interest, frequency = 12)
+S  <- fourier(y, K = 2)
+X  <- cbind(as.matrix(orig_data[, exp_vars]), S)
+
+fit <- Arima(y, xreg = X, order = c(1,0,0), seasonal = c(1,0,0))
+checkresiduals(fit, lag = 36)
+
+y     <- ts(df$log_interest, frequency = 12)
+Xbase <- as.matrix(orig_data[, c("t", exp_vars)])
+
+ic <- t(sapply(0:6, function(K) {
+  xr  <- if (K == 0) Xbase else cbind(Xbase, fourier(y, K = K))
+  fit <- Arima(y, xreg = xr, order = c(1,0,0), seasonal = c(1, 0, 0))
+  c(K = K, AICc = fit$aicc, BIC = fit$bic)
+}))
+ic
+
+library(susieR)
+X_df <- orig_data %>% select(t, starts_with("int_"), starts_with("set_"))
+X <- as.matrix(X_df)
+exp_fit <- susie_auto(X, orig_data$log_interest, tol = 0.001, standardize = FALSE, verbose = TRUE, refine = TRUE) 
+
+X_df <- orig_data %>% select(t, starts_with("log_int_"), starts_with("set_"))
+X <- as.matrix(X_df)
+pow_fit <- susie_auto(X, orig_data$log_interest, tol = 0.001, standardize = FALSE, verbose = TRUE, refine = TRUE)
+
+summary(exp_fit)
+summary(pow_fit)
+
+susie_pow_vars <- c(colnames(X)[141],
+colnames(X)[127],
+colnames(X)[115],
+colnames(X)[123],
+colnames(X)[133],
+colnames(X)[78],
+colnames(X)[170],
+colnames(X)[179], 
+colnames(X)[145])
+
+
+susie_exp_vars <- c(colnames(X)[141],
+colnames(X)[127],
+colnames(X)[115],
+colnames(X)[123],
+colnames(X)[133],
+colnames(X)[78],
+colnames(X)[170],
+colnames(X)[179], 
+colnames(X)[145])
+
+pow_susie_model_form<- reformulate(susie_pow_vars, response = "log_interest", intercept = TRUE)
+pow_model_susie <- lm(pow_susie_model_form, data=df)
+car::vif(pow_model_susie)
+summary(pow_model_susie)
+
+exp_susie_model_form<- reformulate(susie_exp_vars, response = "log_interest", intercept = TRUE)
+exp_model_susie <- lm(exp_susie_model_form, data=orig_data)
+car::vif(exp_model_susie)
+summary(exp_model_susie)
+
+susie_pred_exp <- exp(predict(exp_model_susie, newdata = orig_data))
+susie_pred_pow <- exp(predict(pow_model_susie, newdata = orig_data))
+
+
+
+ggplot(orig_data, aes(x = date)) +
+  geom_line(aes(y = interest, colour = "Actual")) +
+  geom_line(aes(y = susie_pred_exp, colour = "susie_exp")) +
+  geom_line(aes(y = susie_pred_pow, colour = "susie_pow")) +
+  scale_colour_manual(values = c(Actual = "grey40", susie_exp = "firebrick", susie_pow = "steelblue")) +
+  labs(x = NULL, y = "Search interest", colour = NULL)
+
+# fs_vars: names of the variables your forward selection kept
+cs_vars <- colnames(X)[unlist(pow_fit$sets$cs)]
+extra   <- setdiff(pow_vars, cs_vars)
+
+r2 <- cor(X[, extra, drop = FALSE], X[, cs_vars, drop = FALSE])^2
+data.frame(extra,
+           closest = cs_vars[apply(r2, 1, which.max)],
+           r2      = apply(r2, 1, max))
+
+# how many variables forward selection kept from each credible set
+sapply(fit$sets$cs, function(i) sum(colnames(X)[i] %in% exp_vars))
 
 ```
